@@ -17,6 +17,14 @@
  #wid{position:relative;width:100%;aspect-ratio:4/3;background:#000;border-radius:8px;overflow:hidden}
  #wid video,#wid canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
  #wid.lustro video,#wid.lustro canvas{transform:scaleX(-1)}
+ #nakl{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;
+       text-align:center;padding:12px;background:rgba(0,0,0,.45);color:#fff;z-index:2}
+ #nakl .t{font-size:1.9em;font-weight:bold;text-shadow:0 2px 6px #000}
+ #nakl .o{font-size:1em;margin-top:8px;max-width:90%;text-shadow:0 1px 4px #000}
+ #nakl .l{font-size:3.2em;font-weight:bold;margin-top:6px;color:#7ff3ff}
+ #nakl .pas{width:70%;height:10px;background:#333;border-radius:5px;margin-top:12px;overflow:hidden}
+ #nakl .pas i{display:block;height:100%;width:0;background:#2a7}
+ button.duzy{flex-basis:100%;background:#1d5f8a;font-weight:bold}
  .w{display:grid;grid-template-columns:9.5em 1fr 3em;align-items:center;gap:6px;font-size:.85em;margin:4px 0}
  .bar{height:10px;background:#333;border-radius:5px;overflow:hidden}
  .bar i{display:block;height:100%;background:#1fb6d6;width:0}
@@ -39,13 +47,16 @@
 </div>
 <p id="st">Połącz się z dłonią i włącz kamerę.</p>
 
-<div id="wid" class="lustro"><video id="vid" playsinline muted></video><canvas id="cv"></canvas></div>
+<div id="wid" class="lustro"><video id="vid" playsinline muted></video><canvas id="cv"></canvas><div id="nakl"></div></div>
 
 <div id="wart"></div>
 
 <h2>Kalibracja</h2>
-<p class="pom">Pokaż dłoń wnętrzem do kamery (z odległości ok. 40–60 cm) i kliknij przycisk, trzymając dany układ dłoni.
-Najpierw „Otwarta” (palce proste, złączone, kciuk odchylony), potem „Pięść”.</p>
+<div class="btns">
+ <button id="kAuto" class="duzy">🪄 Automatyczna kalibracja (z podpowiedziami)</button>
+</div>
+<p class="pom">Automatyczna: na obrazie z kamery pojawią się napisy, kiedy otworzyć dłoń, a kiedy zacisnąć pięść – z odliczaniem.
+Ręczna: pokaż dłoń (40–60 cm od kamery) i kliknij „Otwarta”, potem zrób pięść i kliknij „Pięść”.</p>
 <div class="btns">
  <button id="kOtw">✋ Otwarta</button>
  <button id="kPie">✊ Pięść</button>
@@ -203,22 +214,74 @@ function parametryFiltra(){
            beta: 0.0002 + 0.01*opc.reak/100 };
 }
 
-// ---------- Bluetooth ----------
-let ch = null, zajety = false;
+// ---------- Bluetooth (z automatycznym ponownym łączeniem) ----------
+const czekaj = ms => new Promise(r => setTimeout(r, ms));
+let ch = null, zajety = false, urzadzenie = null, recznieRozlaczone = false, laczenieTrwa = false;
+function przyciskBle(tekst, wl){ $('bBle').textContent = tekst; $('bBle').className = wl ? 'on' : ''; }
+
+async function polaczZ(dev){
+  const srv = await dev.gatt.connect();
+  ch = await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
+  przyciskBle('🔵 Połączono (kliknij, aby rozłączyć)', true);
+  $('bSter').disabled = false;
+}
+function zLimitemCzasu(p, ms){ return Promise.race([p, new Promise((_, nie) => setTimeout(() => nie(new Error('przekroczono czas')), ms))]); }
+
+function poRozlaczeniu(){
+  ch = null;
+  if (recznieRozlaczone) { przyciskBle('🔵 Połącz z dłonią', false); st('Rozłączono z dłonią.'); return; }
+  ponowneLaczenie();
+}
+// Po utracie połączenia próbuje sam połączyć się ponownie: co 1 s, 2 s, … maks. co 5 s
+async function ponowneLaczenie(){
+  if (laczenieTrwa || !urzadzenie) return;
+  laczenieTrwa = true;
+  st('Utracono połączenie z dłonią – łączę ponownie…');
+  for (let n = 1; !ch && urzadzenie && !recznieRozlaczone; n++) {
+    przyciskBle(`🔵 Łączenie… (próba ${n})`, false);
+    try {
+      await zLimitemCzasu(polaczZ(urzadzenie), 8000);
+      st('Połączono ponownie z dłonią.' + (sterowanie ? ' Sterowanie działa dalej.' : ''));
+      break;
+    } catch (e) {
+      try { urzadzenie.gatt.disconnect(); } catch (_) {}
+      await czekaj(Math.min(5000, 1000*n));
+    }
+  }
+  laczenieTrwa = false;
+}
+function ustawUrzadzenie(dev){
+  if (urzadzenie === dev) return;
+  urzadzenie = dev;
+  dev.addEventListener('gattserverdisconnected', poRozlaczeniu);
+}
+
 $('bBle').onclick = async () => {
   if (!navigator.bluetooth) { st('Ta przeglądarka nie obsługuje Bluetooth. Użyj Chrome na Androidzie.'); return; }
+  if (ch) { recznieRozlaczone = true; urzadzenie.gatt.disconnect(); return; }     // drugie kliknięcie = rozłącz
+  if (laczenieTrwa) { recznieRozlaczone = true; przyciskBle('🔵 Połącz z dłonią', false); st('Przerwano łączenie.'); return; }
   try {
+    recznieRozlaczone = false;
     st('Wybierz „RoboDlon” z listy…');
     const dev = await navigator.bluetooth.requestDevice({ filters:[{name:'RoboDlon'},{services:[SVC]}], optionalServices:[SVC] });
-    dev.addEventListener('gattserverdisconnected', () => { ch = null; $('bBle').className=''; $('bBle').textContent='🔵 Połącz z dłonią'; st('Rozłączono z dłonią.'); });
+    ustawUrzadzenie(dev);
     st('Łączenie…');
-    const srv = await dev.gatt.connect();
-    ch = await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
-    $('bBle').className = 'on'; $('bBle').textContent = '🔵 Połączono';
-    $('bSter').disabled = false;
+    await zLimitemCzasu(polaczZ(dev), 10000);
     st('Połączono z dłonią.' + (lm ? '' : ' Teraz włącz kamerę.'));
-  } catch (e) { st('Bluetooth: ' + e.message); }
+  } catch (e) { st('Bluetooth: ' + e.message); przyciskBle('🔵 Połącz z dłonią', false); }
 };
+
+// Przy otwarciu strony: jeśli telefon pamięta dłoń, połącz się z nią sam (działa w nowszych wersjach Chrome)
+(async () => {
+  try {
+    if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return;
+    const dev = (await navigator.bluetooth.getDevices()).find(d => d.name === 'RoboDlon');
+    if (!dev) return;
+    ustawUrzadzenie(dev);
+    st('Łączę z zapamiętaną dłonią…');
+    ponowneLaczenie();
+  } catch (e) {}
+})();
 
 let wyj = [1023,1023,1023,B_NEUTR,1023,1023], ostatniaDlon = 0, sterowanie = false;
 let wyslane = null, czasWyslania = 0;
@@ -230,7 +293,7 @@ $('bSter').onclick = () => {
 
 // wysyłka ok. 25 razy na sekundę, tylko gdy dłoń jest widoczna
 setInterval(() => {
-  if (!sterowanie || !ch || zajety || performance.now() - ostatniaDlon > 300) return;
+  if (!sterowanie || !ch || zajety || kalibracjaTrwa || performance.now() - ostatniaDlon > 300) return;
   const v = wyj.map(Math.round);
   const zmiana = wyslane ? Math.max(...v.map((x,i) => Math.abs(x - wyslane[i]))) : Infinity;
   if (zmiana < MARTWA_STREFA && performance.now() - czasWyslania < 1000) return;   // nic się nie zmieniło
@@ -315,6 +378,66 @@ function petla(){
 }
 
 // ---------- kalibracja ----------
+// ---------- automatyczna kalibracja z napisami ----------
+let kalibracjaTrwa = false;
+function nakladka(tytul, opis, licznik, postep){
+  const n = $('nakl');
+  if (!tytul) { n.style.display = 'none'; return; }
+  n.style.display = 'flex';
+  n.innerHTML = `<div class="t">${tytul}</div><div class="o">${opis || ''}</div>` +
+    (licznik != null ? `<div class="l">${licznik}</div>` : '') +
+    (postep != null ? `<div class="pas"><i style="width:${Math.round(postep*100)}%"></i></div>` : '');
+}
+// Jedna faza: 3 s odliczania na przygotowanie, potem ok. 1,5 s pomiaru (gdy dłoń jest widoczna)
+async function faza(tytul, opis){
+  for (let s = 3; s > 0; s--) {
+    nakladka(tytul, opis, s);
+    await czekaj(1000);
+    if (!kalibracjaTrwa) throw new Error('Przerwano kalibrację.');
+  }
+  const probki = [], t0 = performance.now();
+  let ostatniaProbka = 0;
+  while (probki.length < 20) {
+    if (!kalibracjaTrwa) throw new Error('Przerwano kalibrację.');
+    if (performance.now() - t0 > 10000) throw new Error('Nie widać dłoni – popraw oświetlenie lub odległość i spróbuj ponownie.');
+    const widac = performance.now() - ostatniaDlon < 200 && surowe;
+    if (widac && ostatniaDlon !== ostatniaProbka) { probki.push(surowe.slice()); ostatniaProbka = ostatniaDlon; }
+    nakladka(tytul, widac ? 'Trzymaj tak… mierzę' : '⚠️ Nie widzę dłoni – pokaż ją kamerze', null, probki.length/20);
+    await czekaj(40);
+  }
+  return probki[0].map((_,i) => { const k = probki.map(p => p[i]).sort((a,b) => a-b); return k[Math.floor(k.length/2)]; });
+}
+async function autoKalibracja(){
+  if (kalibracjaTrwa) { kalibracjaTrwa = false; return; }            // drugie kliknięcie = przerwij
+  if (!lm || !strumien) { st('Najpierw włącz kamerę.'); return; }
+  kalibracjaTrwa = true;
+  $('kAuto').textContent = '✖ Przerwij kalibrację';
+  try {
+    nakladka('Kalibracja', 'Ustaw telefon tak, żeby cała dłoń była w kadrze (40–60 cm), wnętrzem do kamery.', null);
+    await czekaj(2500);
+    if (!kalibracjaTrwa) throw new Error('Przerwano kalibrację.');
+    const otw = await faza('✋ Otwórz dłoń', 'Wyprostuj wszystkie palce, złącz je, kciuk odsuń na bok.');
+    nakladka('👍 Dobrze!', 'Za chwilę zaciśnij pięść.', null); await czekaj(1200);
+    const pie = await faza('✊ Zaciśnij pięść', 'Zegnij wszystkie palce, kciuk połóż na palcach.');
+    const slabe = [0,1,2].filter(i => Math.abs(otw[i] - pie[i]) < 0.6).length + (Math.abs(otw[4] - pie[4]) < 0.15 ? 1 : 0);
+    kal.otw = otw; kal.pie = pie; zapisz('kal', kal);
+    nakladka(slabe ? '⚠️ Zapisano, ale…' : '✅ Gotowe!',
+             slabe ? 'Różnica między otwartą dłonią a pięścią była mała. Jeśli palce mają mały zakres ruchu, powtórz kalibrację wyraźniej.'
+                   : 'Kalibracja zapisana. Możesz sterować dłonią.', null);
+    st('Kalibracja automatyczna zapisana.');
+    await czekaj(slabe ? 3500 : 1800);
+  } catch (e) {
+    nakladka('Kalibracja przerwana', e.message, null);
+    st(e.message);
+    await czekaj(2500);
+  } finally {
+    kalibracjaTrwa = false;
+    nakladka(null);
+    $('kAuto').textContent = '🪄 Automatyczna kalibracja (z podpowiedziami)';
+  }
+}
+$('kAuto').onclick = autoKalibracja;
+
 $('kOtw').onclick = () => { if (!surowe) return st('Najpierw pokaż dłoń kamerze.'); kal.otw = surowe.slice(); zapisz('kal', kal); st('Zapisano dłoń otwartą. Teraz zrób pięść i kliknij „Pięść”.'); };
 $('kPie').onclick = () => { if (!surowe) return st('Najpierw pokaż dłoń kamerze.'); kal.pie = surowe.slice(); zapisz('kal', kal); st('Zapisano pięść. Kalibracja gotowa.'); };
 $('kRes').onclick = () => { kal = JSON.parse(JSON.stringify(DOMYSLNA_KAL)); zapisz('kal', kal); st('Przywrócono domyślną kalibrację.'); };
