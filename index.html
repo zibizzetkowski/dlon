@@ -149,16 +149,23 @@ const DOTYK = [
   {n:'mały',       v:[500,1023,1023,1023,0,855]},
 ];
 let dotykTekst = '';
-// Im bliżej czubek kciuka jest czubka palca, tym mocniej pozycja dłoni przechodzi w pozycję dotyku.
+// Dotyk przejmuje TYLKO kciuk i dotykany palec – pozostałe palce dalej idą za kamerą.
+// Kanały: 0 = dwa małe palce, 1 = środkowy, 2 = wskazujący, 3 = boki, 4 = kciuk oś 1, 5 = kciuk oś 2
+const DOTYK_KANALY = [[2,3,4,5], [1,4,5], [0,4,5], [0,4,5]];
+const DOTYK_PALEC  = [2, 1, 0, 0];      // kanał dotykanego palca
+// Im bliżej czubek kciuka jest czubka palca, tym mocniej kciuk i ten palec przechodzą w pozycję dotyku.
 function dopasujDotyk(v, m){
   if (!opc.dotyk) { dotykTekst = 'wyłączony'; return v; }
   const d = m.slice(6,10);
   let k = 0; for (let i = 1; i < 4; i++) if (d[i] < d[k]) k = i;   // najbliższy palec
   const blisko = 0.2 + 0.25*opc.czD/100, daleko = blisko + 0.35;   // pełny dotyk / początek przyciągania
-  const w = Math.max(0, Math.min(1, (daleko - d[k]) / (daleko - blisko)));
-  dotykTekst = w >= 0.95 ? 'kciuk + ' + DOTYK[k].n : (w > 0 ? 'zbliżanie do: ' + DOTYK[k].n : '–');
+  let w = Math.max(0, Math.min(1, (daleko - d[k]) / (daleko - blisko)));
+  // Przy pięści palce są mocno zgięte, a kciuk leży na nich – to nie jest dotyk opuszków.
+  // Dotyk działa tylko, gdy dotykany palec jest przynajmniej częściowo wyprostowany.
+  w *= Math.max(0, Math.min(1, (v[DOTYK_PALEC[k]] - 250) / 200));
+  dotykTekst = w >= 0.95 ? 'kciuk + ' + DOTYK[k].n : (w > 0.05 ? 'zbliżanie do: ' + DOTYK[k].n : '–');
   if (w <= 0) return v;
-  return v.map((x,i) => x + (DOTYK[k].v[i] - x)*w);
+  return v.map((x,i) => DOTYK_KANALY[k].includes(i) ? x + (DOTYK[k].v[i] - x)*w : x);
 }
 
 // Surowe miary -> wartości 0..1023 (0 = zgięty, 1023 = prosty), jak z rękawiczki
