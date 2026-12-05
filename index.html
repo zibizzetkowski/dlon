@@ -55,11 +55,11 @@
 <div class="btns">
  <button id="kAuto" class="duzy">🪄 Automatyczna kalibracja (z podpowiedziami)</button>
 </div>
-<p class="pom">Automatyczna: na obrazie z kamery pojawią się napisy, kiedy otworzyć dłoń, a kiedy zacisnąć pięść – z odliczaniem.
-Ręczna: pokaż dłoń (40–60 cm od kamery) i kliknij „Otwarta”, potem zrób pięść i kliknij „Pięść”.</p>
+<p class="pom">Automatyczna: na obrazie z kamery pojawią się napisy z odliczaniem – najpierw zaciśnij pięść, potem otwórz dłoń.
+Po kalibracji sterowanie dłonią włącza się samo. Ręczna: pokaż dłoń (40–60 cm od kamery), zrób pięść i kliknij „Pięść”, potem otwórz dłoń i kliknij „Otwarta”.</p>
 <div class="btns">
- <button id="kOtw">✋ Otwarta</button>
  <button id="kPie">✊ Pięść</button>
+ <button id="kOtw">✋ Otwarta</button>
  <button id="kRes">Reset</button>
 </div>
 <label>Czułość ruchu na boki: <span id="czBv"></span>
@@ -231,6 +231,7 @@ async function polaczZ(dev){
   ch = await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
   przyciskBle('🔵 Połączono (kliknij, aby rozłączyć)', true);
   $('bSter').disabled = false;
+  if (wlaczPoPolaczeniu) ustawSterowanie(true);
 }
 function zLimitemCzasu(p, ms){ return Promise.race([p, new Promise((_, nie) => setTimeout(() => nie(new Error('przekroczono czas')), ms))]); }
 
@@ -292,11 +293,19 @@ $('bBle').onclick = async () => {
 
 let wyj = [1023,1023,1023,B_NEUTR,1023,1023], ostatniaDlon = 0, sterowanie = false;
 let wyslane = null, czasWyslania = 0;
-$('bSter').onclick = () => {
-  sterowanie = !sterowanie;
+let wlaczPoPolaczeniu = false;    // po kalibracji bez połączenia: włącz sterowanie, gdy tylko dłoń się połączy
+function ustawSterowanie(wl){
+  sterowanie = wl; wlaczPoPolaczeniu = false;
   $('bSter').className = sterowanie ? 'on' : '';
   $('bSter').textContent = sterowanie ? '⏸ Zatrzymaj sterowanie' : '▶ Steruj dłonią';
-};
+}
+$('bSter').onclick = () => ustawSterowanie(!sterowanie);
+// Po zakończonej kalibracji sterowanie włącza się samo
+function poKalibracji(){
+  if (ch) { ustawSterowanie(true); return ' Sterowanie dłonią włączone.'; }
+  wlaczPoPolaczeniu = true;
+  return ' Połącz się z dłonią – sterowanie włączy się samo.';
+}
 
 // wysyłka ok. 25 razy na sekundę, tylko gdy dłoń jest widoczna
 setInterval(() => {
@@ -423,15 +432,16 @@ async function autoKalibracja(){
     nakladka('Kalibracja', 'Ustaw telefon tak, żeby cała dłoń była w kadrze (40–60 cm), wnętrzem do kamery.', null);
     await czekaj(2500);
     if (!kalibracjaTrwa) throw new Error('Przerwano kalibrację.');
-    const otw = await faza('✋ Otwórz dłoń', 'Wyprostuj wszystkie palce, złącz je, kciuk odsuń na bok.');
-    nakladka('👍 Dobrze!', 'Za chwilę zaciśnij pięść.', null); await czekaj(1200);
     const pie = await faza('✊ Zaciśnij pięść', 'Zegnij wszystkie palce, kciuk połóż na palcach.');
+    nakladka('👍 Dobrze!', 'Za chwilę otwórz dłoń.', null); await czekaj(1200);
+    const otw = await faza('✋ Otwórz dłoń', 'Wyprostuj wszystkie palce, złącz je, kciuk odsuń na bok.');
     const slabe = [0,1,2].filter(i => Math.abs(otw[i] - pie[i]) < 0.6).length + (Math.abs(otw[4] - pie[4]) < 0.15 ? 1 : 0);
     kal.otw = otw; kal.pie = pie; zapisz('kal', kal);
+    const info = poKalibracji();
     nakladka(slabe ? '⚠️ Zapisano, ale…' : '✅ Gotowe!',
-             slabe ? 'Różnica między otwartą dłonią a pięścią była mała. Jeśli palce mają mały zakres ruchu, powtórz kalibrację wyraźniej.'
-                   : 'Kalibracja zapisana. Możesz sterować dłonią.', null);
-    st('Kalibracja automatyczna zapisana.');
+             (slabe ? 'Różnica między otwartą dłonią a pięścią była mała. Jeśli palce mają mały zakres ruchu, powtórz kalibrację wyraźniej.'
+                    : 'Kalibracja zapisana.') + info, null);
+    st('Kalibracja automatyczna zapisana.' + info);
     await czekaj(slabe ? 3500 : 1800);
   } catch (e) {
     nakladka('Kalibracja przerwana', e.message, null);
@@ -445,8 +455,13 @@ async function autoKalibracja(){
 }
 $('kAuto').onclick = autoKalibracja;
 
-$('kOtw').onclick = () => { if (!surowe) return st('Najpierw pokaż dłoń kamerze.'); kal.otw = surowe.slice(); zapisz('kal', kal); st('Zapisano dłoń otwartą. Teraz zrób pięść i kliknij „Pięść”.'); };
-$('kPie').onclick = () => { if (!surowe) return st('Najpierw pokaż dłoń kamerze.'); kal.pie = surowe.slice(); zapisz('kal', kal); st('Zapisano pięść. Kalibracja gotowa.'); };
+// Ręczna kalibracja: po zapisaniu obu pozycji (w dowolnej kolejności) sterowanie włącza się samo
+const kalReczna = { pie:false, otw:false };
+function recznaGotowa(){ if (kalReczna.pie && kalReczna.otw) { kalReczna.pie = kalReczna.otw = false; return ' Kalibracja gotowa.' + poKalibracji(); } return ''; }
+$('kPie').onclick = () => { if (!surowe) return st('Najpierw pokaż dłoń kamerze.'); kal.pie = surowe.slice(); zapisz('kal', kal); kalReczna.pie = true;
+  st('Zapisano pięść.' + (recznaGotowa() || ' Teraz otwórz dłoń i kliknij „Otwarta”.')); };
+$('kOtw').onclick = () => { if (!surowe) return st('Najpierw pokaż dłoń kamerze.'); kal.otw = surowe.slice(); zapisz('kal', kal); kalReczna.otw = true;
+  st('Zapisano dłoń otwartą.' + (recznaGotowa() || ' Teraz zrób pięść i kliknij „Pięść”.')); };
 $('kRes').onclick = () => { kal = JSON.parse(JSON.stringify(DOMYSLNA_KAL)); zapisz('kal', kal); st('Przywrócono domyślną kalibrację.'); };
 </script>
 </body>
