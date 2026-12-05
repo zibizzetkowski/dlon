@@ -55,11 +55,17 @@ Najpierw „Otwarta” (palce proste, złączone, kciuk odchylony), potem „Pi�
  <input type="range" id="czB" min="0" max="40" value="15"></label>
 <label><input type="checkbox" id="odwB"> Odwróć kierunek ruchu na boki</label>
 <label><input type="checkbox" id="zamK"> Zamień osie kciuka</label>
+<label><input type="checkbox" id="dotyk" checked> Dopasuj dotyk kciuka do palców</label>
+<label>Czułość dotyku (z jakiej odległości kciuk „przyciąga się” do palca): <span id="czDv"></span>
+ <input type="range" id="czD" min="0" max="100" value="50"></label>
+<p class="pom" id="dotykSt">Dotyk: –</p>
 <label>Wygładzanie (spokój, gdy ręka stoi): <span id="wygv"></span>
  <input type="range" id="wyg" min="0" max="100" value="60"></label>
 <label>Reakcja na szybkie ruchy: <span id="reakv"></span>
  <input type="range" id="reak" min="0" max="100" value="50"></label>
-<p class="pom">Gdy palce drgają przy nieruchomej ręce – zwiększ „Wygładzanie”. Gdy dłoń nie nadąża za szybkim ruchem – zwiększ „Reakcję”.</p>
+<label>Próg drgań (palec stoi, dopóki zmiana jest mniejsza): <span id="progv"></span>
+ <input type="range" id="prog" min="0" max="80" value="25"></label>
+<p class="pom">Gdy palce drgają przy nieruchomej ręce – zwiększ „Próg drgań” (najskuteczniejsze) albo „Wygładzanie”. Gdy dłoń nie nadąża za szybkim ruchem – zwiększ „Reakcję”.</p>
 
 <script type="module">
 import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
@@ -78,14 +84,14 @@ const DOMYSLNA_KAL = { otw:[0.5,0.5,0.5,0,1.1,0.4], pie:[3.4,3.4,3.4,0,0.45,1.6]
 function wczytaj(k, dom){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : dom; }catch(e){ return dom; } }
 function zapisz(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
 let kal = wczytaj('kal', JSON.parse(JSON.stringify(DOMYSLNA_KAL)));
-const opc = Object.assign({czB:15, odwB:false, zamK:false, wyg:60, reak:50}, wczytaj('opc', {}));
-$('czB').value = opc.czB; $('odwB').checked = opc.odwB; $('zamK').checked = opc.zamK; $('wyg').value = opc.wyg; $('reak').value = opc.reak;
+const opc = Object.assign({czB:15, odwB:false, zamK:false, wyg:60, reak:50, prog:25, dotyk:true, czD:50}, wczytaj('opc', {}));
+$('czB').value = opc.czB; $('odwB').checked = opc.odwB; $('zamK').checked = opc.zamK; $('wyg').value = opc.wyg; $('reak').value = opc.reak; $('prog').value = opc.prog; $('dotyk').checked = opc.dotyk; $('czD').value = opc.czD;
 function opcje(){
-  opc.czB = +$('czB').value; opc.odwB = $('odwB').checked; opc.zamK = $('zamK').checked; opc.wyg = +$('wyg').value; opc.reak = +$('reak').value;
-  $('czBv').textContent = opc.czB; $('wygv').textContent = opc.wyg + '%'; $('reakv').textContent = opc.reak + '%';
+  opc.czB = +$('czB').value; opc.odwB = $('odwB').checked; opc.zamK = $('zamK').checked; opc.wyg = +$('wyg').value; opc.reak = +$('reak').value; opc.prog = +$('prog').value; opc.dotyk = $('dotyk').checked; opc.czD = +$('czD').value;
+  $('czBv').textContent = opc.czB; $('wygv').textContent = opc.wyg + '%'; $('reakv').textContent = opc.reak + '%'; $('progv').textContent = opc.prog; $('czDv').textContent = opc.czD + '%';
   zapisz('opc', opc);
 }
-['czB','odwB','zamK','wyg','reak'].forEach(id => $(id).addEventListener('input', opcje));
+['czB','odwB','zamK','wyg','reak','prog','dotyk','czD'].forEach(id => $(id).addEventListener('input', opcje));
 opcje();
 
 // ---------- paski z wartościami ----------
@@ -117,7 +123,31 @@ function miary(p, reka){
   const dlon = len(sub(p[9],p[0])) + 1e-9;
   const kOdw = len(sub(p[4],p[5])) / dlon;
   const kZg = zgiecie(p,[1,2,3,4]);
-  return [(maly+serd)/2, srod, wsk, bok, kOdw, kZg];
+  // odległości czubka kciuka od czubków: wskazującego, środkowego, serdecznego, małego (względem wielkości dłoni)
+  const dot4 = [8,12,16,20].map(t => len(sub(p[4],p[t])) / dlon);
+  return [(maly+serd)/2, srod, wsk, bok, kOdw, kZg, ...dot4];
+}
+
+// ---------- dotyk kciuka do palców ----------
+// Pozycje dłoni robota, w których kciuk naprawdę styka się z danym palcem (z Twoich gestów dotykania).
+// Kolejność: dwa małe palce, środkowy, wskazujący, boki, kciuk oś 1, kciuk oś 2.
+const DOTYK = [
+  {n:'wskazujący', v:[1023,1023,500,605,645,732]},
+  {n:'środkowy',   v:[1023,446,1023,1023,412,784]},
+  {n:'serdeczny',  v:[495,1023,1023,1023,156,797]},
+  {n:'mały',       v:[500,1023,1023,1023,0,855]},
+];
+let dotykTekst = '';
+// Im bliżej czubek kciuka jest czubka palca, tym mocniej pozycja dłoni przechodzi w pozycję dotyku.
+function dopasujDotyk(v, m){
+  if (!opc.dotyk) { dotykTekst = 'wyłączony'; return v; }
+  const d = m.slice(6,10);
+  let k = 0; for (let i = 1; i < 4; i++) if (d[i] < d[k]) k = i;   // najbliższy palec
+  const blisko = 0.2 + 0.25*opc.czD/100, daleko = blisko + 0.35;   // pełny dotyk / początek przyciągania
+  const w = Math.max(0, Math.min(1, (daleko - d[k]) / (daleko - blisko)));
+  dotykTekst = w >= 0.95 ? 'kciuk + ' + DOTYK[k].n : (w > 0 ? 'zbliżanie do: ' + DOTYK[k].n : '–');
+  if (w <= 0) return v;
+  return v.map((x,i) => x + (DOTYK[k].v[i] - x)*w);
 }
 
 // Surowe miary -> wartości 0..1023 (0 = zgięty, 1023 = prosty), jak z rękawiczki
@@ -130,7 +160,7 @@ function naWartosci(m){
   }
   v[3] = Math.max(0, Math.min(1023, B_NEUTR + (opc.odwB ? -1 : 1) * opc.czB * (m[3] - kal.otw[3])));
   if (opc.zamK) [v[4], v[5]] = [v[5], v[4]];
-  return v;
+  return dopasujDotyk(v, m);
 }
 
 // ---------- filtrowanie drgań ----------
@@ -149,6 +179,20 @@ class FiltrEuro {
   reset(){ this.x = null; this.dx = 0; }
 }
 const filtry = Array.from({length:6}, () => new FiltrEuro());
+// Próg drgań: każdy palec trzyma pozycję, dopóki wygładzona wartość nie odejdzie od niej o więcej niż próg.
+// Ruch na boki jest najbardziej „nerwowy”, więc dostaje próg 1,5 raza większy.
+let trzymane = null;
+function progDrgan(f){
+  if (!trzymane) { trzymane = f.slice(); return trzymane; }
+  trzymane = trzymane.map((t,i) => {
+    const p = opc.prog * (i === 3 ? 1.5 : 1);
+    if (Math.abs(f[i] - t) > p) return f[i];                 // wyraźny ruch – idź za ręką
+    if (f[i] <= 5 && t > 0) return 0;                         // na krańcach dojedź do końca zakresu
+    if (f[i] >= 1018 && t < 1023) return 1023;
+    return t;                                                 // drobne drgania – stój
+  });
+  return trzymane;
+}
 const MAX_PREDKOSC = 4000;   // maks. zmiana wartości na sekundę (cały zakres w ok. 0,25 s) – tnie nagłe skoki
 const MIN_PEWNOSC  = 0.6;    // klatki, w których MediaPipe jest mniej pewny dłoni, są pomijane
 const MARTWA_STREFA = 6;     // zmiany mniejsze niż tyle jednostek nie są wysyłane (serwa nie „pływają”)
@@ -250,20 +294,19 @@ function petla(){
     const teraz = performance.now();
     if (r.worldLandmarks && r.worldLandmarks.length && (!h || h.score >= MIN_PEWNOSC)) {
       rysuj(r.landmarks[0]);
-      if (teraz - ostatniaDlon > 300) { historia = []; filtry.forEach(f => f.reset()); }   // dłoń wróciła po przerwie
+      if (teraz - ostatniaDlon > 300) { historia = []; filtry.forEach(f => f.reset()); trzymane = null; }   // dłoń wróciła po przerwie
       historia.push(miary(r.worldLandmarks[0], h?.categoryName));
       if (historia.length > 3) historia.shift();
       surowe = historia[0].map((_,i) => mediana3(historia.map(m => m[i])));   // 1) mediana z 3 klatek
       const v = naWartosci(surowe);
       const dt = Math.min(0.1, Math.max(0.005, (teraz - tPoprz)/1000));
       const { minFc, beta } = parametryFiltra();
-      wyj = wyj.map((x,i) => {
-        const f = filtry[i].krok(v[i], dt, minFc, beta);                       // 2) filtr One Euro
-        const maks = MAX_PREDKOSC*dt;                                           // 3) ograniczenie prędkości
-        return x + Math.max(-maks, Math.min(maks, f - x));
-      });
+      const fil = v.map((x,i) => filtry[i].krok(x, dt, minFc, beta));         // 2) filtr One Euro
+      const cel = progDrgan(fil);                                              // 3) próg drgań
+      const maks = MAX_PREDKOSC*dt;                                            // 4) ograniczenie prędkości
+      wyj = wyj.map((x,i) => x + Math.max(-maks, Math.min(maks, cel[i] - x)));
       tPoprz = teraz; ostatniaDlon = teraz;
-      pokaz(wyj);
+      pokaz(wyj); $('dotykSt').textContent = 'Dotyk: ' + dotykTekst;
     } else {
       rysuj(null);
     }
